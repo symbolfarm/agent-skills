@@ -204,10 +204,15 @@ this claim's token:
 
 ```
 python3 <script> --queue <queue> finish --token <claim-token> --state done --evidence 'repo commit/path: what this establishes'
-python3 <script> --queue <queue> finish --token <claim-token> --state ready --note 'Result so far; exact next action and context'
-python3 <script> --queue <queue> finish --token <claim-token> --state blocked --note 'Decision needed, why, and independent work remaining'
+python3 <script> --queue <queue> finish --token <claim-token> --state ready --note 'repo commit .tasks/current/<task>.md: next action in one clause'
+python3 <script> --queue <queue> finish --token <claim-token> --state blocked --note 'Decision needed and where it is written up'
 python3 <script> --queue <queue> check-exit --holder <unique-run-id>
 ```
+
+Queue notes and evidence are pointers, at most 300 characters each and three
+evidence items; the helper refuses longer text. Write the result, the exact
+continuation and the decision needed in the work repository first, then point
+to it.
 
 After `check-exit` passes, every scheduled run writes one bounded close-out through
 the helper, including a healthy no-op. The report is transport rather than primary

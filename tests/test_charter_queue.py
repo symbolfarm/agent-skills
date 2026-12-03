@@ -104,6 +104,7 @@ class CharterQueueTests(QueueFixture):
         result = self.cmd('close', '--charter', 'C-001', '--note', 'Fixture user, 2026-12-03 review')
         self.assertEqual(result['archived'], ['archive/queue/C-001.json'])
         self.assertEqual(json.loads(self.queue.read_text())['charters'], [])
+        self.assertEqual(json.loads(self.queue.read_text())['archive'], 'archive/queue/')
         record = json.loads((self.portfolio / 'archive/queue/C-001.json').read_text())
         self.assertEqual(record['status'], 'closed')
         self.assertEqual(record['closed'], 'Fixture user, 2026-12-03 review')
@@ -128,6 +129,20 @@ class CharterQueueTests(QueueFixture):
         self.data['charters'].append(dict(closed, status='draft'))
         self.write()
         self.assertIn('already archived: C-000', self.cmd('validate', ok=False))
+
+    def test_queue_text_is_capped_to_pointers(self):
+        token = self.claim()
+        long = 'x' * 301
+        self.assertIn('at most 300', self.cmd('finish', '--token', token, '--state', 'ready',
+                                              '--note', long, ok=False))
+        self.assertIn('at most 300', self.cmd('finish', '--token', token, '--state', 'done',
+                                              '--evidence', long, ok=False))
+        self.assertIn('at most 3 evidence', self.cmd(
+            'finish', '--token', token, '--state', 'done',
+            *sum((['--evidence', f'research abc123 note{i}.md'] for i in range(4)), []),
+            ok=False))
+        self.cmd('finish', '--token', token, '--state', 'ready',
+                 '--note', 'research abc123 .tasks/current/T1.md: next run the sweep')
 
     def test_empty_queue_never_discovers_legacy_work(self):
         self.data['charters'] = []

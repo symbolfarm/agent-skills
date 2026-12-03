@@ -296,6 +296,20 @@ def read_queue(path, workers):
 
 
 ARCHIVE_DIR = "archive/queue"
+# Queue text is a pointer, not a summary: the summary lives in the work
+# repository (commit, digest, continuation file) and the queue names it.
+QUEUE_TEXT_LIMIT = 300
+QUEUE_EVIDENCE_ITEMS = 3
+
+
+def pointer_text(value, label):
+    if value is not None and len(value.strip()) > QUEUE_TEXT_LIMIT:
+        raise ValueError(
+            f'{label} is {len(value.strip())} characters; the queue keeps at most '
+            f'{QUEUE_TEXT_LIMIT}. Write the summary in the work repository (commit, '
+            'digest or continuation file) and record a pointer to it here: '
+            '"<repo> <commit> <path>: <one clause>"')
+    return value
 
 
 def archive_dir(path):
@@ -332,6 +346,7 @@ def archive_charters(path, data, ids):
         atomic_text(target, json.dumps(charter, indent=2) + '\n')
         moved.append(target)
     data['charters'] = [c for c in data['charters'] if c['id'] not in ids]
+    data['archive'] = ARCHIVE_DIR + '/'
     save(path, data)
     return moved
 
@@ -350,7 +365,7 @@ def close_charter(path, data, args):
     if any(settle_jobs(path, r) for r in charter['requirements']):
         raise ValueError(f'{args.charter}: a job is still running')
     charter['status'] = 'closed'
-    charter['closed'] = one_line(args.note, 'note')
+    charter['closed'] = pointer_text(one_line(args.note, 'note'), 'note')
     moved = archive_charters(path, data, {args.charter})
     commit = commit_queue(path, f'Close {args.charter}: {charter["closed"][:60]}',
                           [p.relative_to(path.parent) for p in moved])
@@ -1217,6 +1232,12 @@ def run(args):
         state = 'ready' if recovering else args.state
         note = args.reason if recovering else args.note
         evidence = [] if recovering else args.evidence
+        pointer_text(note, 'reason' if recovering else 'note')
+        if len(evidence) > QUEUE_EVIDENCE_ITEMS:
+            raise ValueError(f'at most {QUEUE_EVIDENCE_ITEMS} evidence pointers; '
+                             'list the rest in the linked record')
+        for item in evidence:
+            pointer_text(item, 'evidence')
         if state == 'done' and (not evidence or not all(e.strip() for e in evidence)):
             raise ValueError('completion requires evidence of the requirement itself')
         if state != 'done' and (not note or not note.strip()):
