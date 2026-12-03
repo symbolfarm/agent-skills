@@ -46,6 +46,12 @@ Requirement states: ready, active (claim held), blocked (reason in progress),
 deferred (user-held), done (evidence), dropped (user decision with reason). Only
 completed dependencies unblock children; dropping a dependency requires explicit
 review of the dependent requirement. Charter states: draft, active, paused, closed.
+Close a charter at review with `close --charter <ID> --note "<who, when, why>"`:
+it refuses open requirements or running jobs, records the note, and moves the
+whole record unchanged to `archive/queue/<ID>.json` in the same commit. The live
+queue holds only draft, active and paused charters; `validate` refuses a charter
+ID that is already archived. `archive-closed` migrates any closed charter still
+in the queue.
 Closing a charter requires every requirement done or dropped.
 
 The helper serializes queue/report mutations with `.charter-queue.lock`, atomically
