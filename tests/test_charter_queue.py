@@ -92,6 +92,43 @@ class CharterQueueTests(QueueFixture):
         self.assertEqual(result['awaiting_close'], ['C-001'])
         self.assertEqual(json.loads(self.queue.read_text())['charters'][0]['status'], 'active')
 
+    def test_close_refuses_open_requirements(self):
+        self.assertIn('open requirements R1, R2', self.cmd(
+            'close', '--charter', 'C-001', '--note', 'Fixture user closed it', ok=False))
+        self.assertEqual(json.loads(self.queue.read_text())['charters'][0]['status'], 'active')
+
+    def test_close_records_note_and_archives_unchanged_record(self):
+        for req in self.data['charters'][0]['requirements']:
+            req.update(state='done', evidence=['fixture evidence'])
+        self.write()
+        result = self.cmd('close', '--charter', 'C-001', '--note', 'Fixture user, 2026-12-03 review')
+        self.assertEqual(result['archived'], ['archive/queue/C-001.json'])
+        self.assertEqual(json.loads(self.queue.read_text())['charters'], [])
+        record = json.loads((self.portfolio / 'archive/queue/C-001.json').read_text())
+        self.assertEqual(record['status'], 'closed')
+        self.assertEqual(record['closed'], 'Fixture user, 2026-12-03 review')
+        self.assertEqual(record['requirements'][0]['evidence'], ['fixture evidence'])
+
+    def test_archive_closed_moves_only_closed_and_validate_refuses_reuse(self):
+        closed = {'id': 'C-000', 'path': 'charter.md', 'status': 'closed',
+                  'authorized_by': 'Fixture user', 'eligible_workers': ['research-worker'],
+                  'closed': 'Fixture user',
+                  'requirements': [{'id': 'R1', 'state': 'done', 'repos': ['../research'],
+                                    'evidence': ['fixture evidence']},
+                                   {'id': 'R2', 'state': 'dropped', 'repos': ['../research']}]}
+        self.data['charters'].insert(0, closed)
+        self.write()
+        self.assertEqual(self.cmd('archive-closed')['archived'], ['C-000'])
+        self.assertEqual([c['id'] for c in json.loads(self.queue.read_text())['charters']],
+                         ['C-001'])
+        self.assertEqual(json.loads((self.portfolio / 'archive/queue/C-000.json').read_text()),
+                         closed)
+        self.assertEqual(self.cmd('validate')['charters'], 1)
+        self.data = json.loads(self.queue.read_text())
+        self.data['charters'].append(dict(closed, status='draft'))
+        self.write()
+        self.assertIn('already archived: C-000', self.cmd('validate', ok=False))
+
     def test_empty_queue_never_discovers_legacy_work(self):
         self.data['charters'] = []
         self.write()

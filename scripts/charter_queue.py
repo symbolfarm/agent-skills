@@ -295,6 +295,69 @@ def read_queue(path, workers):
     return data
 
 
+ARCHIVE_DIR = "archive/queue"
+
+
+def archive_dir(path):
+    return path.parent / ARCHIVE_DIR
+
+
+def archived_ids(path):
+    directory = archive_dir(path)
+    return {p.stem for p in directory.glob('*.json')} if directory.is_dir() else set()
+
+
+def check_archive(path, data):
+    """A charter ID is never reused once its record has been archived."""
+    clash = sorted({c['id'] for c in data['charters']} & archived_ids(path))
+    if clash:
+        raise ValueError(f"charter id already archived: {', '.join(clash)}")
+
+
+def archive_charters(path, data, ids):
+    """Move closed charters' full records, unchanged, out of the live queue.
+
+    Each record is written to archive/queue/<ID>.json before the queue is saved
+    without it, so an interruption leaves a duplicate (refused by validate,
+    resolved by rerunning), never a lost record."""
+    directory = archive_dir(path)
+    directory.mkdir(parents=True, exist_ok=True)
+    moved = []
+    for charter in [c for c in data['charters'] if c['id'] in ids]:
+        if charter['status'] != 'closed':
+            raise ValueError(f"{charter['id']}: only closed charters are archived")
+        target = directory / f"{charter['id']}.json"
+        if target.exists() and json.loads(target.read_text()) != charter:
+            raise ValueError(f"{target}: exists with different content")
+        atomic_text(target, json.dumps(charter, indent=2) + '\n')
+        moved.append(target)
+    data['charters'] = [c for c in data['charters'] if c['id'] not in ids]
+    save(path, data)
+    return moved
+
+
+def close_charter(path, data, args):
+    """Close a charter at review: record who closed it and why, then archive it."""
+    charter = next((c for c in data['charters'] if c['id'] == args.charter), None)
+    if charter is None:
+        raise ValueError(f'unknown charter: {args.charter}')
+    if charter['status'] not in {'active', 'paused'}:
+        raise ValueError(f"{args.charter}: status {charter['status']} cannot be closed")
+    open_reqs = [r['id'] for r in charter['requirements'] if r['state'] not in {'done', 'dropped'}]
+    if open_reqs:
+        raise ValueError(f"{args.charter}: open requirements {', '.join(open_reqs)}; "
+                         'drop or finish them first')
+    if any(settle_jobs(path, r) for r in charter['requirements']):
+        raise ValueError(f'{args.charter}: a job is still running')
+    charter['status'] = 'closed'
+    charter['closed'] = one_line(args.note, 'note')
+    moved = archive_charters(path, data, {args.charter})
+    commit = commit_queue(path, f'Close {args.charter}: {charter["closed"][:60]}',
+                          [p.relative_to(path.parent) for p in moved])
+    return {'closed': args.charter, 'archived': [str(p.relative_to(path.parent)) for p in moved],
+            'commit': commit}
+
+
 def awaiting_close(data):
     """Active charters with no open requirement. Workers skip them; closing is
     a joint decision at portfolio review, so the helper reports rather than acts."""
@@ -345,7 +408,7 @@ def queue_dirty(path):
     return bool(result.stdout.strip())
 
 
-def commit_queue(path, message):
+def commit_queue(path, message, extra=()):
     """Commit QUEUE.json alone, under the queue lock the caller already holds.
 
     The pathspec makes this an --only commit: whatever else another worker has
@@ -353,11 +416,17 @@ def commit_queue(path, message):
     elsewhere in the portfolio can hold the index lock briefly, so that one
     failure is retried; any other failure is an error.
     """
-    if not queue_dirty(path):
+    if not queue_dirty(path) and not extra:
         return None
+    if not (path.parent / '.git').exists():
+        return None
+    extra = [str(p) for p in extra]
+    if extra:
+        subprocess.run(['git', '-C', str(path.parent), 'add', '--', *extra], check=True,
+                       capture_output=True)
     for _ in range(20):
         result = subprocess.run(['git', '-C', str(path.parent), 'commit', '-q', '-m', message,
-                                 '--', path.name], capture_output=True, text=True)
+                                 '--', path.name, *extra], capture_output=True, text=True)
         if result.returncode == 0:
             return subprocess.check_output(['git', '-C', str(path.parent), 'rev-parse', '--short',
                                             'HEAD'], text=True).strip()
@@ -1026,6 +1095,7 @@ def run(args):
                 return wait_for_jobs(path, workers, args.run)
             return {'jobs': jobs_view(path, data, args.run)}
         if args.command == 'validate':
+            check_archive(path, data)
             return {'valid': True, 'charters': len(data['charters']), 'workers': len(workers),
                     'awaiting_close': awaiting_close(data)}
         if args.command == 'check-exit':
@@ -1045,6 +1115,14 @@ def run(args):
     with transaction(path, workers) as data:
         if args.command == 'brief-window':
             return brief_window(path, workers, args)
+        if args.command == 'close':
+            return close_charter(path, data, args)
+        if args.command == 'archive-closed':
+            ids = {c['id'] for c in data['charters'] if c['status'] == 'closed'}
+            moved = archive_charters(path, data, ids)
+            commit = commit_queue(path, f'Archive {len(moved)} closed charters to {ARCHIVE_DIR}/',
+                                  [p.relative_to(path.parent) for p in moved])
+            return {'archived': sorted(ids), 'commit': commit}
         if args.command == 'report':
             return write_report(path, workers_data, workers, data, args)
         if args.command == 'claim':
@@ -1196,6 +1274,10 @@ def main():
         if command == 'claim':
             cmd.add_argument('--holder', required=True)
             cmd.add_argument('--item', help="charter/requirement for an interactive worker, e.g. C-001/R1")
+    cmd = sub.add_parser('close', help='close a charter at review and archive its record')
+    cmd.add_argument('--charter', required=True)
+    cmd.add_argument('--note', required=True, help="who closed it, when, and why, in one line")
+    sub.add_parser('archive-closed', help='move every closed charter to archive/queue/')
     cmd = sub.add_parser('check-exit')
     cmd.add_argument('--holder', required=True)
     cmd = sub.add_parser('finish')
